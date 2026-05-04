@@ -45,3 +45,7 @@ class SimConfig(NamedTuple):
     # Predation
     predation_genome_threshold: float = 1.0  # min genome L2 distance for predation
     predation_rate: float = 0.1  # energy transfer rate per step
+
+    # Resource depletion / regeneration
+    resource_regen_rate: float = 0.01  # level recovery per step toward 1.0
+    resource_depletion_rate: float = 0.1  # level drop per unit energy consumed

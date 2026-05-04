@@ -32,6 +32,7 @@ class WorldState(NamedTuple):
     resource_centers: jnp.ndarray | None = None   # (R, D)
     resource_radii: jnp.ndarray | None = None     # (R,)
     resource_strengths: jnp.ndarray | None = None  # (R,)
+    resource_levels: jnp.ndarray | None = None     # (R,) current patch levels, 0-1
 
 
 def init_world(
@@ -42,6 +43,7 @@ def init_world(
     resource_centers: jnp.ndarray | None = None,
     resource_radii: jnp.ndarray | None = None,
     resource_strengths: jnp.ndarray | None = None,
+    resource_levels: jnp.ndarray | None = None,
 ) -> WorldState:
     """Create initial world with n_initial alive particles.
 
@@ -86,6 +88,10 @@ def init_world(
         parent_id=jnp.full(N, -1, dtype=jnp.int32),
     )
 
+    # Default resource_levels to ones when patches are provided
+    if resource_centers is not None and resource_levels is None:
+        resource_levels = jnp.ones(resource_centers.shape[0], dtype=jnp.float32)
+
     return WorldState(
         particles=particles,
         mass_pool=jnp.array(0.0),
@@ -94,4 +100,5 @@ def init_world(
         resource_centers=resource_centers,
         resource_radii=resource_radii,
         resource_strengths=resource_strengths,
+        resource_levels=resource_levels,
     )

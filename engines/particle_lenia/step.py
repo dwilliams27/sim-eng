@@ -91,13 +91,19 @@ def step(world: WorldState, config, rng_key) -> WorldState:
 
     # --- Energy ---
     if world.resource_centers is not None:
-        resource_income = _resource_energy(
+        resource_income, per_patch_consumption = _resource_energy(
             particles.pos, particles.alive,
             world.resource_centers, world.resource_radii,
-            world.resource_strengths, config.world_size,
+            world.resource_strengths, world.resource_levels,
+            config.world_size,
         )
+        # Update resource levels: deplete, regenerate, clamp
+        new_levels = world.resource_levels - config.resource_depletion_rate * per_patch_consumption
+        new_levels = new_levels + config.resource_regen_rate
+        new_levels = jnp.clip(new_levels, 0.0, 1.0)
     else:
         resource_income = 0.0
+        new_levels = None
 
     new_energy = (
         particles.energy
@@ -126,15 +132,28 @@ def step(world: WorldState, config, rng_key) -> WorldState:
         mass_pool=world.mass_pool + released_mass,
         next_id=new_next_id,
         step_count=world.step_count + 1,
+        resource_levels=new_levels,
     )
 
 
-def _resource_energy(pos, alive, centers, radii, strengths, world_size):
-    """Per-particle energy income from spatial resource patches."""
+def _resource_energy(pos, alive, centers, radii, strengths, resource_levels, world_size):
+    """Per-particle energy income from spatial resource patches.
+
+    Returns:
+        per_particle_income: (N,) total energy income per particle
+        per_patch_consumption: (R,) total energy consumed from each patch
+    """
     diff = pos[:, None, :] - centers[None, :, :]
     diff = diff - world_size * jnp.round(diff / world_size)
     dist = jnp.linalg.norm(diff, axis=-1)
 
-    income = strengths[None, :] * jnp.maximum(0.0, 1.0 - dist / radii[None, :])
-    total = jnp.sum(income, axis=1)
-    return jnp.where(alive, total, 0.0)
+    # Effective strength = base_strength * resource_level
+    effective_strengths = strengths * resource_levels
+    income_per_patch = effective_strengths[None, :] * jnp.maximum(0.0, 1.0 - dist / radii[None, :])  # (N, R)
+    # Mask dead particles
+    income_per_patch = income_per_patch * alive[:, None]
+
+    per_particle_income = jnp.sum(income_per_patch, axis=1)  # (N,)
+    per_patch_consumption = jnp.sum(income_per_patch, axis=0)  # (R,)
+
+    return per_particle_income, per_patch_consumption
