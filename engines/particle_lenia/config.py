@@ -38,3 +38,6 @@ class SimConfig(NamedTuple):
 
     # Death
     death_energy_threshold: float = 0.0  # die when energy <= this
+
+    # Genome interactions
+    genome_affinity_radius: float = 0.5  # genome L2 distance crossover: attract below, repel above
