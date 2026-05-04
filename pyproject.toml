@@ -1,0 +1,31 @@
+[project]
+name = "sim-eng"
+version = "0.1.0"
+description = "Multi-engine simulation playground for emergent systems"
+requires-python = ">=3.12"
+dependencies = [
+    "jax>=0.4.20",
+    "jaxlib>=0.4.20",
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["engines", "shared"]
+
+[tool.uv]
+# Supply chain defense: never install packages published less than 7 days ago.
+# Update this date when intentionally pulling newer deps (set to 7 days ago).
+exclude-newer = "2026-04-26T00:00:00Z"
+
+[tool.pytest.ini_options]
+testpaths = ["engines"]
