@@ -1,5 +1,7 @@
 """Particle and world state definitions."""
 
+from __future__ import annotations
+
 import jax
 import jax.numpy as jnp
 from typing import NamedTuple
@@ -26,26 +28,42 @@ class WorldState(NamedTuple):
     mass_pool: jnp.ndarray   # scalar — mass released by dead particles
     next_id: jnp.ndarray     # scalar int32 — next lineage id to assign
     step_count: jnp.ndarray  # scalar int32
+    # Spatial resource patches (optional — None means uniform energy_income only)
+    resource_centers: jnp.ndarray | None = None   # (R, D)
+    resource_radii: jnp.ndarray | None = None     # (R,)
+    resource_strengths: jnp.ndarray | None = None  # (R,)
 
 
 def init_world(
     config: SimConfig,
     n_initial: int,
     rng_key: jax.random.PRNGKey,
+    *,
+    resource_centers: jnp.ndarray | None = None,
+    resource_radii: jnp.ndarray | None = None,
+    resource_strengths: jnp.ndarray | None = None,
 ) -> WorldState:
     """Create initial world with n_initial alive particles.
 
     Total alive mass is 1.0 (each particle gets 1/n_initial).
+    Genome channels initialized uniform [0,1] for color variety;
+    phenotype channels initialized small normal.
     """
     N = config.max_particles
     C = config.n_channels
     D = config.dim
+    G = config.n_genome_channels
 
-    k1, k2 = jax.random.split(rng_key)
+    k1, k2, k3 = jax.random.split(rng_key, 3)
 
     pos = jax.random.uniform(k1, (N, D)) * config.world_size
     vel = jnp.zeros((N, D))
-    state = jax.random.normal(k2, (N, C)) * 0.1
+
+    # Genome: uniform [0,1] gives visible color diversity at init
+    # Phenotype: small random for symmetry breaking
+    genome = jax.random.uniform(k2, (N, G))
+    phenotype = jax.random.normal(k3, (N, C - G)) * 0.1
+    state = jnp.concatenate([genome, phenotype], axis=1)
 
     alive = jnp.arange(N) < n_initial
 
@@ -73,4 +91,7 @@ def init_world(
         mass_pool=jnp.array(0.0),
         next_id=jnp.array(N, dtype=jnp.int32),
         step_count=jnp.array(0, dtype=jnp.int32),
+        resource_centers=resource_centers,
+        resource_radii=resource_radii,
+        resource_strengths=resource_strengths,
     )

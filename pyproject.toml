@@ -8,7 +8,11 @@ dependencies = [
     "jaxlib>=0.4.20",
     "numpy>=1.26",
     "matplotlib>=3.8",
+    "pygame-ce>=2.0",
 ]
+
+[project.scripts]
+particle-lenia = "engines.particle_lenia.viz:main"
 
 [dependency-groups]
 dev = [
