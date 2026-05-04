@@ -5,8 +5,8 @@ Fission splits parent mass (zero-sum). Death deposits mass into pool.
 Energy is NOT conserved — it flows in from the environment and is spent
 metabolically, creating selection pressure.
 
-Note: not JIT-compatible (dynamic shapes in fission). The physics step
-is the hot loop; lifecycle events are rare and cheap.
+Fully vectorized, JIT-compatible (no dynamic shapes). Uses cumsum-based
+rank assignment to pair fission candidates with available slots.
 """
 
 import jax
@@ -34,73 +34,67 @@ def apply_death(particles, config):
 
 
 def attempt_fission(particles, config, rng_key, next_id):
-    """Particles with enough energy undergo mass-conserving fission.
+    """Vectorized, JIT-compatible fission. No dynamic shapes.
 
-    Parent mass splits: child gets fission_mass_ratio, parent keeps the rest.
-    Child inherits genome with Gaussian mutation. Placed near parent.
-
-    Returns:
-        particles: updated state with new children activated
-        next_id: updated next lineage id
+    Uses cumsum to rank candidates and available slots, then pairs
+    rank-1-candidate with rank-1-slot, rank-2 with rank-2, etc.
+    An inverse-scatter maps each child slot to its paired parent.
     """
+    N = config.max_particles
+
     can_fission = particles.alive & (particles.energy > config.fission_energy_threshold)
     available = ~particles.alive
 
-    n_candidates = int(jnp.sum(can_fission))
-    n_available = int(jnp.sum(available))
-    n_births = min(n_candidates, n_available)
+    # 1-indexed rank within each group (0 for non-members)
+    cand_rank = jnp.cumsum(can_fission) * can_fission
+    slot_rank = jnp.cumsum(available) * available
 
-    if n_births == 0:
-        return particles, next_id
+    n_births = jnp.minimum(jnp.sum(can_fission), jnp.sum(available))
 
-    # Dynamic indexing (not JIT-safe — see module docstring)
-    parent_idx = jnp.where(can_fission)[0][:n_births]
-    child_idx = jnp.where(available)[0][:n_births]
+    # Active parents and children this step
+    is_parent = can_fission & (cand_rank <= n_births)
+    is_child = available & (slot_rank <= n_births)
 
+    # Inverse scatter: rank -> parent index
+    # Candidates write their index to their rank position.
+    # Non-candidates all write to rank 0 (harmless — never read).
+    parent_at_rank = jnp.zeros(N + 1, dtype=jnp.int32)
+    parent_at_rank = parent_at_rank.at[cand_rank].set(jnp.arange(N, dtype=jnp.int32))
+
+    # Each child slot looks up its paired parent by rank
+    my_parent = parent_at_rank[slot_rank]  # garbage for non-children, masked below
+
+    # --- Child properties ---
     k1, k2 = jax.random.split(rng_key)
 
-    # --- Mass split (conserving) ---
-    child_mass = particles.mass[parent_idx] * config.fission_mass_ratio
-    parent_new_mass = particles.mass[parent_idx] * (1.0 - config.fission_mass_ratio)
-
-    # --- Position: child near parent ---
-    offset = jax.random.normal(k1, (n_births, config.dim)) * config.epsilon * 0.1
-    child_pos = (particles.pos[parent_idx] + offset) % config.world_size
-
-    # --- State: inherit genome with mutation, keep phenotype channels ---
-    child_state = particles.state[parent_idx]
-    genome_noise = (
-        jax.random.normal(k2, (n_births, config.n_genome_channels))
-        * config.mutation_std
+    child_mass = particles.mass[my_parent] * config.fission_mass_ratio
+    child_pos = (
+        particles.pos[my_parent]
+        + jax.random.normal(k1, (N, config.dim)) * config.epsilon * 0.1
+    ) % config.world_size
+    child_state = particles.state[my_parent]
+    child_state = child_state.at[:, :config.n_genome_channels].add(
+        jax.random.normal(k2, (N, config.n_genome_channels)) * config.mutation_std
     )
-    child_state = child_state.at[:, :config.n_genome_channels].add(genome_noise)
+    child_energy = jnp.full(N, config.fission_energy_cost * 0.5)
+    child_lineage = next_id + slot_rank - 1
+    child_parent_lineage = particles.lineage_id[my_parent]
 
-    # --- Energy: parent pays cost, child gets a fraction ---
-    parent_new_energy = particles.energy[parent_idx] - config.fission_energy_cost
-    child_energy = jnp.full(n_births, config.fission_energy_cost * 0.5)
-
-    # --- Lineage ---
-    child_lineage = jnp.arange(n_births, dtype=jnp.int32) + next_id
-    child_parent = particles.lineage_id[parent_idx]
-
-    # --- Apply all updates ---
-    new_mass = particles.mass.at[parent_idx].set(parent_new_mass)
-    new_mass = new_mass.at[child_idx].set(child_mass)
-
-    new_pos = particles.pos.at[child_idx].set(child_pos)
-    new_vel = particles.vel.at[child_idx].set(jnp.zeros((n_births, config.dim)))
-    new_state = particles.state.at[child_idx].set(child_state)
-
-    new_energy = particles.energy.at[parent_idx].set(parent_new_energy)
-    new_energy = new_energy.at[child_idx].set(child_energy)
-
-    new_alive = particles.alive.at[child_idx].set(True)
-    new_age = particles.age.at[child_idx].set(0)
-    new_lineage = particles.lineage_id.at[child_idx].set(child_lineage)
-    new_parent = particles.parent_id.at[child_idx].set(child_parent)
+    # --- Merge: parent / child / unchanged ---
+    new_mass = jnp.where(is_parent, particles.mass * (1.0 - config.fission_mass_ratio),
+               jnp.where(is_child, child_mass, particles.mass))
+    new_energy = jnp.where(is_parent, particles.energy - config.fission_energy_cost,
+                 jnp.where(is_child, child_energy, particles.energy))
+    new_pos = jnp.where(is_child[:, None], child_pos, particles.pos)
+    new_vel = jnp.where(is_child[:, None], jnp.zeros_like(particles.vel), particles.vel)
+    new_state = jnp.where(is_child[:, None], child_state, particles.state)
+    new_alive = particles.alive | is_child
+    new_age = jnp.where(is_child, 0, particles.age)
+    new_lineage = jnp.where(is_child, child_lineage, particles.lineage_id)
+    new_parent_id = jnp.where(is_child, child_parent_lineage, particles.parent_id)
 
     return ParticleState(
         pos=new_pos, vel=new_vel, state=new_state, mass=new_mass,
         energy=new_energy, alive=new_alive, age=new_age,
-        lineage_id=new_lineage, parent_id=new_parent,
+        lineage_id=new_lineage, parent_id=new_parent_id,
     ), next_id + n_births
