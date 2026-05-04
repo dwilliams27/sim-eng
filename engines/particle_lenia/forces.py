@@ -10,12 +10,15 @@ import jax.numpy as jnp
 from .sph import compute_density, compute_density_gradient
 
 
-def compute_forces(particles, config):
+def compute_forces(particles, config, neighbors):
     """Density-matching force based on genome channel 0.
 
     Each particle's genome[0] encodes a preferred local density.
     Force pushes particles down the density gradient when overcrowded,
     up the gradient when too sparse.
+
+    Args:
+        neighbors: (N, K) int32 from spatial.find_neighbors
 
     Returns: (N, D) force vectors.
     """
@@ -25,8 +28,8 @@ def compute_forces(particles, config):
     eps = config.epsilon
     ws = config.world_size
 
-    density = compute_density(pos, mass, alive, eps, ws)
-    density_grad = compute_density_gradient(pos, mass, alive, eps, ws)
+    density = compute_density(pos, mass, neighbors, eps, ws)
+    density_grad = compute_density_gradient(pos, mass, neighbors, eps, ws)
 
     # Genome channel 0 -> preferred density (shifted positive)
     preferred = jnp.abs(particles.state[:, 0]) + 0.1
