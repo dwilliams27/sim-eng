@@ -41,3 +41,7 @@ class SimConfig(NamedTuple):
 
     # Genome interactions
     genome_affinity_radius: float = 0.5  # genome L2 distance crossover: attract below, repel above
+
+    # Predation
+    predation_genome_threshold: float = 1.0  # min genome L2 distance for predation
+    predation_rate: float = 0.1  # energy transfer rate per step

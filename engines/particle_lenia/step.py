@@ -14,9 +14,61 @@ import jax.numpy as jnp
 from .state import WorldState
 from .spatial import find_neighbors
 from .forces import compute_forces
+from .kernels import poly6_2d
 from .replication import apply_death, attempt_fission
 
 _VEL_DAMPING = 0.98
+
+
+def _compute_predation(particles, config, neighbors):
+    """Compute per-particle energy change from predation. Zero-sum per pair.
+
+    For each neighboring pair (i, j) with genome L2 distance exceeding
+    predation_genome_threshold, energy flows from the lower-energy
+    particle to the higher-energy one.  The transfer uses a tanh
+    formulation so that for pair (i, j) the amount seen by i is exactly
+    the negative of the amount seen by j, guaranteeing zero-sum.
+    """
+    G = config.n_genome_channels
+    eps = config.epsilon
+    ws = config.world_size
+
+    safe = jnp.maximum(neighbors, 0)          # (N, K)
+    valid = neighbors >= 0                     # (N, K)
+
+    # Genome L2 distances
+    genome = particles.state[:, :G]            # (N, G)
+    genome_i = genome[:, None, :]              # (N, 1, G)
+    genome_j = genome[safe]                    # (N, K, G)
+    d_genome = jnp.sqrt(
+        jnp.sum((genome_i - genome_j) ** 2, axis=-1) + 1e-12
+    )                                          # (N, K)
+
+    # Predation mask: genome distance > threshold, valid neighbor, neighbor alive
+    can_predate = (
+        valid
+        & (d_genome > config.predation_genome_threshold)
+        & particles.alive[safe]
+    )
+
+    # Poly6 kernel weight for smooth distance falloff
+    r_vec = particles.pos[safe] - particles.pos[:, None, :]   # (N, K, D)
+    r_vec = r_vec - ws * jnp.round(r_vec / ws)
+    r_sq = jnp.sum(r_vec ** 2, axis=-1)       # (N, K)
+    W = poly6_2d(r_sq, eps)                    # (N, K)
+
+    # Energy difference: positive means i has more energy than j
+    e_diff = particles.energy[:, None] - particles.energy[safe]  # (N, K)
+
+    # tanh(e_diff) is antisymmetric: tanh(e_i - e_j) = -tanh(e_j - e_i)
+    # This guarantees zero-sum per pair.
+    transfer = config.predation_rate * W * jnp.tanh(e_diff)
+    transfer = jnp.where(can_predate, transfer, 0.0)
+
+    # Net energy change for particle i
+    delta_energy = jnp.sum(transfer, axis=1)   # (N,)
+
+    return jnp.where(particles.alive, delta_energy, 0.0)
 
 
 @functools.partial(jax.jit, static_argnums=(1,))
@@ -54,6 +106,11 @@ def step(world: WorldState, config, rng_key) -> WorldState:
         - config.metabolic_cost_per_mass * particles.mass
     )
     new_energy = jnp.where(particles.alive, new_energy, 0.0)
+
+    # --- Predation ---
+    predation_delta = _compute_predation(particles, config, neighbors)
+    new_energy = new_energy + predation_delta
+
     new_age = particles.age + particles.alive.astype(jnp.int32)
 
     particles = particles._replace(
